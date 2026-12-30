@@ -195,6 +195,10 @@ module SugarUtils
     # Atomically write to an existing file, overwriting it, or create the file
     # if it does not exist.
     #
+    # @note Readers see either the complete old content or the complete new
+    # content. The file is not locked: when there are concurrent writers, the
+    # last one to finish wins.
+    #
     # @note Either option :mode or :perm can be used to specific the permissions
     # on the file being written to. This aliasing is used because both these
     # names are used in the standard library, File.open uses :perm and FileUtils
@@ -204,7 +208,6 @@ module SugarUtils
     # @param filename [String]
     # @param data [#to_s]
     # @param options [Hash]
-    # @option options [Integer] :timeout (10)
     # @option options [Boolean] :flush (false)
     # @option options [String, Integer] :owner
     # @option options [String, Integer] :group
@@ -226,7 +229,9 @@ module SugarUtils
       #
       # @see https://apidock.com/rails/File/atomic_write/class
       FileUtils.mkdir_p(::File.dirname(filename))
-      Tempfile.open(::File.basename(filename, '.*'), ::File.dirname(filename)) do |temp_file|
+      # Use create instead of open, because it always removes the temporary file
+      # at the end of the block, even when there is an error.
+      Tempfile.create(::File.basename(filename, '.*'), ::File.dirname(filename)) do |temp_file|
         temp_file.puts(data.to_s)
         # Flush and fsync to be 100% sure we write this data out now because we
         # are often reading it immediately and if the OS is buffering, it is
@@ -238,25 +243,24 @@ module SugarUtils
         end
         temp_file.close
 
-        ::File.open(filename, 'w+', write_options.perm) do |file|
-          flock_exclusive(file, options)
-          FileUtils.move(temp_file.path, filename)
-        end
+        # Set the access before the rename, so that the file never appears at
+        # filename with the Tempfile's owner and permissions.
+        FileUtils.chown(write_options.owner, write_options.group, temp_file.path)
+        FileUtils.chmod(write_options.perm, temp_file.path)
+
+        # Use rename instead of FileUtils.move, which falls back to a non-atomic
+        # copy when the paths are on different filesystems.
+        ::File.rename(temp_file.path, filename)
       end
 
-      change_access(
-        filename,
-        write_options.owner,
-        write_options.group,
-        write_options.perm
-      )
-    rescue Timeout::Error
-      raise(Error, "Unable to write #{filename} because it is locked")
+      nil
     rescue SystemCallError, IOError => e
       raise(Error, "Unable to write #{filename} with #{e}")
     end
 
     # Write the data parameter as JSON to the filename path.
+    #
+    # @note This uses .atomic_write, so it does not lock the file.
     #
     # @note Either option :mode or :perm can be used to specific the permissions
     # on the file being written to. This aliasing is used because both these
@@ -267,7 +271,6 @@ module SugarUtils
     # @param filename [String]
     # @param data [#to_json]
     # @param options [Hash]
-    # @option options [Integer] :timeout (10)
     # @option options [Boolean] :flush (false)
     # @option options [String, Integer] :owner
     # @option options [String, Integer] :group

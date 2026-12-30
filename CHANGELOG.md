@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ### Changed
 - update the required ruby version from v2.6 to v3.1
+- SugarUtils::File.atomic_write and .write_json no longer lock the file, and
+  ignore the :timeout option. The last of any concurrent writers wins.
+
+### Fixed
+- SugarUtils::File.atomic_write no longer truncates the existing file before
+  replacing it, so readers never see an empty file
+- SugarUtils::File.atomic_write sets the owner, group and permissions before the
+  file is moved into place, and raises an error instead of falling back to a
+  non-atomic copy
 
 ## [0.7.0] - 2022-10-07
 ### Changed

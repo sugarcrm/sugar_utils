@@ -337,24 +337,7 @@ describe SugarUtils::File do
       it { expect_raise_error("Unable to write #{filename} with #{exception}") }
     end
 
-    context 'when locked' do
-      let(:options) { {} }
-
-      before do
-        allow(described_class).to receive(:flock_exclusive)
-          .with(kind_of(File), options)
-          .and_raise(Timeout::Error)
-      end
-
-      it { expect_raise_error("Unable to write #{filename} because it is locked") }
-    end
-
     shared_examples_for 'file is correctly written' do
-      before do
-        expect(described_class).to receive(:flock_exclusive)
-          .with(kind_of(File), options)
-      end
-
       # rubocop:disable RSpec/NestedGroups
       context 'without options' do
         let(:options) { {} }
@@ -413,6 +396,75 @@ describe SugarUtils::File do
       before { write(filename, 'foobar', 0o777) }
 
       it_behaves_like 'file is correctly written'
+    end
+  end
+
+  # These use the real filesystem, because they depend upon its rename and open
+  # file semantics.
+  describe '.atomic_write replacing an existing file', :aggregate_failures do
+    subject(:atomic_write) { described_class.atomic_write(filename, 'new', options) }
+
+    let(:dir)      { Dir.mktmpdir }
+    let(:filename) { File.join(dir, 'filename') }
+    let(:options)  { { owner: 'nobody', group: 'nogroup', mode: 0o640 } }
+
+    before do
+      File.write(filename, 'old')
+      allow(FileUtils).to receive(:chown)
+    end
+
+    after { FileUtils.remove_entry(dir) }
+
+    it 'leaves the old content in place until the rename' do # rubocop:disable RSpec/ExampleLength
+      content_before_rename = nil
+      allow(File).to receive(:rename).and_wrap_original do |original, *args|
+        content_before_rename = File.read(filename)
+        original.call(*args)
+      end
+
+      atomic_write
+
+      expect(content_before_rename).to eq('old')
+      expect(filename).to have_content('new')
+    end
+
+    it 'does not change the content for a reader which already has the file open' do
+      File.open(filename) do |reader|
+        atomic_write
+        expect(reader.read).to eq('old')
+      end
+    end
+
+    it 'sets the access before the rename' do # rubocop:disable RSpec/ExampleLength
+      allow(File).to receive(:rename).and_wrap_original do |original, temp_filename, *args|
+        expect(FileUtils).to have_received(:chown).with('nobody', 'nogroup', temp_filename)
+        expect(temp_filename).to have_file_permission(0o100640)
+        original.call(temp_filename, *args)
+      end
+
+      atomic_write
+
+      expect(File).to have_received(:rename)
+    end
+
+    context 'when the rename crosses filesystems' do
+      before { allow(File).to receive(:rename).and_raise(Errno::EXDEV) }
+
+      it 'raises an error, and leaves only the old file' do
+        expect { atomic_write }.to raise_error(described_class::Error, /Unable to write #{filename}/)
+        expect(filename).to have_content('old')
+        expect(Dir.children(dir)).to eq(['filename'])
+      end
+    end
+
+    context 'when the access cannot be changed' do
+      before { allow(FileUtils).to receive(:chown).and_raise(Errno::EPERM) }
+
+      it 'raises an error, and leaves only the old file' do
+        expect { atomic_write }.to raise_error(described_class::Error, /Unable to write #{filename}/)
+        expect(filename).to have_content('old')
+        expect(Dir.children(dir)).to eq(['filename'])
+      end
     end
   end
 
